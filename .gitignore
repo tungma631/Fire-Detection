@@ -1,0 +1,52 @@
+# Dataset folders - không đẩy lên git
+images/
+labels/
+runs/
+output_videos/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+.Python
+*.so
+*.egg
+*.egg-info/
+dist/
+build/
+
+# Virtual environment
+venv/
+env/
+ENV/
+
+# Model weights (giữ lại file config)
+*.pt
+!yolo11n.pt
+!yolov8n.pt
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Interface (Frontend)
+Interface/node_modules/
+Interface/dist/
+Interface/.env
+Interface/.env.local
+Interface/package-lock.json
+Interface/yarn.lock
+
+# Temporary files
+*.tmp
+*.log
+*.bak

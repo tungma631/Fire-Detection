@@ -1,0 +1,7 @@
+train: images/train
+val: images/val
+nc: 3
+names:
+  0: fire
+  1: smoke
+  2: normal
