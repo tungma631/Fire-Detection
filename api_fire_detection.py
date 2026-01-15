@@ -25,7 +25,7 @@ except ImportError as exc:
 
 
 # Configuration
-MODEL_PATH = "runs/detect/fire-yolov8n8/weights/best.pt"
+MODEL_PATH = "runs/detect/fire-custom3/weights/best.pt"
 CONFIDENCE_THRESHOLD = 0.5
 CLASS_NAMES = {0: "fire", 1: "smoke", 2: "normal"}
 
@@ -76,6 +76,16 @@ class BatchDetectionResponse(BaseModel):
     summary: Dict[str, Any] = Field(description="Summary statistics")
 
 
+class CameraInfo(BaseModel):
+    """Camera information"""
+    camera_id: int
+    name: str
+    available: bool
+    width: Optional[int] = None
+    height: Optional[int] = None
+    fps: Optional[float] = None
+
+
 class VideoDetectionResponse(BaseModel):
     """Response for video detection"""
     video_name: str
@@ -95,6 +105,17 @@ class VideoDetectionResponse(BaseModel):
     smoke_timestamps: List[float] = Field(description="Timestamps where smoke detected (seconds)")
 
 
+class FrameDetectionResponse(BaseModel):
+    """Frame detection response for camera stream"""
+    timestamp: float
+    frame_number: int
+    detections: List[DetectionResult]
+    has_fire: bool
+    has_smoke: bool
+    is_safe: bool
+    fps: Optional[float] = None
+
+
 @app.on_event("startup")
 async def load_model():
     """Load YOLO model on startup"""
@@ -103,7 +124,11 @@ async def load_model():
     if not model_path.exists():
         raise FileNotFoundError(f"Model not found: {MODEL_PATH}")
     model = YOLO(str(model_path))
+    model = YOLO(str(model_path))
     print(f"✅ Model loaded: {MODEL_PATH}")
+    print("🛣️  Registered Routes:")
+    for route in app.routes:
+        print(f"  - {route.path} ({getattr(route, 'name', 'unknown')})")
 
 
 @app.get("/")
@@ -113,6 +138,7 @@ async def root():
         "message": "Fire Detection API",
         "model": MODEL_PATH,
         "endpoints": {
+            "list_cameras": "/cameras/list",
             "detect_image": "/detect/image?path=<image_path>",
             "detect_folder": "/detect/folder?path=<folder_path>",
             "detect_video": "/detect/video?path=<video_path>",
@@ -267,6 +293,62 @@ async def detect_folder(
     )
 
 
+def process_frame(frame: np.ndarray, conf_threshold: float) -> tuple:
+    """Process frame and return detections + annotated frame"""
+    results = model.predict(source=frame, conf=conf_threshold, verbose=False)[0]
+    
+    # Debug logging
+    if results.boxes is not None and len(results.boxes) > 0:
+        print(f"🔥 Detected: {len(results.boxes)} objects (Conf: {conf_threshold})")
+    
+    detections = []
+    has_fire = False
+    has_smoke = False
+    
+    # Draw detections on frame
+    annotated_frame = frame.copy()
+    
+    if results.boxes is not None and len(results.boxes) > 0:
+        for box in results.boxes:
+            x1, y1, x2, y2 = box.xyxy[0].cpu().numpy().astype(int)
+            confidence = float(box.conf[0])
+            class_id = int(box.cls[0])
+            
+            class_name = CLASS_NAMES.get(class_id, "unknown")
+            
+            detections.append(DetectionResult(
+                class_id=class_id,
+                class_name=class_name,
+                confidence=confidence,
+                bbox=[float(x1), float(y1), float(x2), float(y2)]
+            ))
+            
+            if class_id == 0:
+                has_fire = True
+                color = (0, 0, 255)  # Red
+            elif class_id == 1:
+                has_smoke = True
+                color = (128, 128, 128)  # Gray
+            elif class_id == 2:
+                # Normal class handling
+                color = (255, 0, 0)  # Blue for Normal
+            else:
+                color = (0, 255, 0)  # Green for unknown
+            
+            # Draw box
+            cv2.rectangle(annotated_frame, (x1, y1), (x2, y2), color, 2)
+            
+            # Draw label
+            label = f"{class_name}: {confidence:.2f}"
+            (label_w, label_h), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.6, 2)
+            cv2.rectangle(annotated_frame, (x1, y1 - label_h - 10), (x1 + label_w, y1), color, -1)
+            cv2.putText(annotated_frame, label, (x1, y1 - 5), cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+    
+    is_safe = not (has_fire or has_smoke)
+    
+    return annotated_frame, detections, has_fire, has_smoke, is_safe
+
+
 def is_url(path: str) -> bool:
     """Check if path is a URL"""
     return path.startswith(('http://', 'https://', 'rtsp://', 'rtmp://'))
@@ -285,10 +367,10 @@ def download_youtube_video(youtube_url: str) -> str:
         temp_file = temp_dir / f"youtube_{int(time.time())}.mp4"
         
         ydl_opts = {
-            'format': 'best[ext=mp4]/best',  # Get best mp4 format
+            'format': 'best',  # 'best' ensures single file with audio+video, avoiding ffmpeg merge
             'outtmpl': str(temp_file),
-            'quiet': True,
-            'no_warnings': True,
+            'quiet': False,    # Enable logging for debugging
+            'no_warnings': False,
         }
         
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
@@ -340,12 +422,17 @@ async def detect_video(
             video_source = path
             video_name = path.split('/')[-1].split('?')[0] or 'stream'
     else:
-        # Local file path
-        video_path = Path(path)
-        if not video_path.exists():
-            raise HTTPException(status_code=404, detail=f"Video not found: {path}")
-        video_source = str(video_path)
-        video_name = video_path.name
+        # Check if it's a camera index (digit)
+        if path.isdigit():
+            video_source = int(path)
+            video_name = f"camera_{path}"
+        else:
+            # Local file path
+            video_path = Path(path)
+            if not video_path.exists():
+                raise HTTPException(status_code=404, detail=f"Video not found: {path}")
+            video_source = str(video_path)
+            video_name = video_path.name
     
     try:
         import cv2
@@ -537,6 +624,51 @@ async def download_video(path: str = Query(..., description="Path to output vide
     )
 
 
+@app.get("/cameras/list", response_model=List[CameraInfo])
+async def list_cameras(max_test: int = Query(2, ge=1, le=5)):
+    """List available cameras (indices 0-1)"""
+    cameras = []
+    
+    # Use ThreadPoolExecutor to prevent blocking the event loop
+    loop = asyncio.get_event_loop()
+    
+    def check_camera(index):
+        # CAP_DSHOW is faster on Windows, try it first
+        cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
+        if not cap.isOpened():
+            # Fallback
+            cap = cv2.VideoCapture(index)
+
+        available = False
+        width, height, fps = None, None, None
+        
+        if cap.isOpened():
+            available = True
+            width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+            height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+            fps = cap.get(cv2.CAP_PROP_FPS)
+        
+        cap.release()
+        return index, available, width, height, fps
+
+    # Check cameras in parallel
+    tasks = [loop.run_in_executor(None, check_camera, i) for i in range(max_test)]
+    results = await asyncio.gather(*tasks)
+    
+    for index, available, width, height, fps in results:
+        if available:
+            cameras.append(CameraInfo(
+                camera_id=index,
+                name=f"Camera {index}",
+                available=available,
+                width=width,
+                height=height,
+                fps=fps
+            ))
+    
+    return cameras
+
+
 @app.websocket("/ws/video")
 async def websocket_video_stream(websocket: WebSocket):
     """
@@ -566,6 +698,8 @@ async def websocket_video_stream(websocket: WebSocket):
                 temp_youtube_file = video_source
             else:
                 video_source = video_path
+        elif video_path.isdigit():
+            video_source = int(video_path)
         else:
             video_source = video_path
             if not Path(video_source).exists():
@@ -672,6 +806,7 @@ async def websocket_video_stream(websocket: WebSocket):
             await websocket.send_json({"error": str(e)})
         except:
             pass
+
     finally:
         if cap:
             cap.release()
@@ -680,6 +815,106 @@ async def websocket_video_stream(websocket: WebSocket):
                 Path(temp_youtube_file).unlink()
             except:
                 pass
+
+
+
+
+
+@app.websocket("/camera-ws/{camera_id}")
+async def websocket_camera_endpoint(
+    websocket: WebSocket,
+    camera_id: str,
+    confidence: float = Query(CONFIDENCE_THRESHOLD, ge=0.0, le=1.0)
+):
+    """
+    WebSocket endpoint for real-time camera detection
+    Handles /ws/{camera_id} where camera_id can be a digit (index) or URL
+    """
+    await websocket.accept()
+    
+    # Determine video source
+    if camera_id.isdigit():
+        video_source = int(camera_id)
+        # Try DSHOW first
+        cap = cv2.VideoCapture(video_source, cv2.CAP_DSHOW)
+        if not cap.isOpened():
+             print(f"⚠️ CAP_DSHOW failed for camera {video_source}, trying default backend...")
+             cap = cv2.VideoCapture(video_source)
+    elif is_url(camera_id):
+        video_source = camera_id
+        cap = cv2.VideoCapture(video_source)
+    else:
+        # Fallback for other paths, possibly 'video' caught here if defined after?
+        # But since we defined /ws/video before, this catches everything else.
+        if camera_id == "video":
+             # Should not happen because of routing order, but just in case
+             await websocket.close()
+             return
+        video_source = camera_id
+        cap = cv2.VideoCapture(video_source)
+    if not cap.isOpened():
+        await websocket.send_json({"error": f"Camera/Source {camera_id} not available"})
+        await websocket.close()
+        return
+    
+    frame_count = 0
+    fps_start = time.time()
+    fps = 0.0
+    
+    try:
+        while True:
+            ret, frame = cap.read()
+            if not ret:
+                # If it's a file/stream that ended, maybe loop or stop?
+                # For cameras, this means disconnect
+                break
+            
+            # Process frame
+            annotated_frame, detections, has_fire, has_smoke, is_safe = process_frame(frame, confidence)
+            
+            # Calculate FPS
+            frame_count += 1
+            if frame_count % 30 == 0:
+                elapsed = time.time() - fps_start
+                if elapsed > 0:
+                    fps = 30 / elapsed
+                fps_start = time.time()
+            
+            # Encode frame as base64
+            _, buffer = cv2.imencode('.jpg', annotated_frame, [cv2.IMWRITE_JPEG_QUALITY, 80])
+            frame_base64 = base64.b64encode(buffer).decode('utf-8')
+            
+            # Send data in the format expected by CameraDetection component
+            # It expects { frame: "...", detection: { ... } }
+            
+            response = FrameDetectionResponse(
+                timestamp=time.time(),
+                frame_number=frame_count,
+                detections=detections,
+                has_fire=has_fire,
+                has_smoke=has_smoke,
+                is_safe=is_safe,
+                fps=fps
+            )
+            
+            await websocket.send_json({
+                "frame": frame_base64,
+                "detection": response.dict()
+            })
+            
+            # Control frame rate slightly to avoid overwhelming
+            await asyncio.sleep(0.01)
+    
+    except WebSocketDisconnect:
+        print(f"WebSocket disconnected for camera/source {camera_id}")
+    except Exception as e:
+        print(f"Error in camera stream: {e}")
+        try:
+           await websocket.send_json({"error": str(e)})
+        except:
+           pass
+    finally:
+        cap.release()
 
 
 if __name__ == "__main__":

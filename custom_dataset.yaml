@@ -1,0 +1,11 @@
+# Fire Detection Dataset Config
+path: ./dataset # Root directory
+train: images/train # Path relative to 'path'
+val: images/val     # Path relative to 'path'
+
+# Classes
+nc: 3
+names:
+  0: fire
+  1: smoke
+  2: normal

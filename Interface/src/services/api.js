@@ -34,7 +34,7 @@ export const api = {
   },
 
   downloadVideo: (path) =>
-    apiClient.get('/download/video', { 
+    apiClient.get('/download/video', {
       params: { path },
       responseType: 'blob'
     }),
@@ -54,7 +54,7 @@ export const api = {
     `${API_BASE_URL}/stream/${cameraId}?confidence=${confidence}`,
 
   getWebSocketUrl: (cameraId, confidence = 0.5) =>
-    `ws://${API_BASE_URL.replace(/^https?:\/\//, '')}/ws/${cameraId}?confidence=${confidence}`,
+    `ws://${API_BASE_URL.replace(/^https?:\/\//, '')}/camera-ws/${cameraId}?confidence=${confidence}`,
 };
 
 export default api;

@@ -1,38 +1,42 @@
 import { useState, useEffect, useRef } from 'react';
-import { Camera, RefreshCw, Play, Pause } from 'lucide-react';
+import { Camera, RefreshCw, Play, Pause, Globe, Video } from 'lucide-react';
 import { api } from '../../services/api';
 import { DetectionBadge, AlertBanner, LoadingSpinner, ErrorMessage, StatCard } from '../common';
 
 export const CameraDetection = () => {
+  const [sourceType, setSourceType] = useState('webcam'); // 'webcam' | 'url'
   const [cameras, setCameras] = useState([]);
-  const [selectedCamera, setSelectedCamera] = useState(null);
+  const [selectedCamera, setSelectedCamera] = useState('');
+  const [urlInput, setUrlInput] = useState('');
   const [confidence, setConfidence] = useState(0.5);
   const [loading, setLoading] = useState(false);
   const [streaming, setStreaming] = useState(false);
   const [error, setError] = useState(null);
   const [detectionData, setDetectionData] = useState(null);
-  
+
   const wsRef = useRef(null);
   const imgRef = useRef(null);
 
   useEffect(() => {
-    loadCameras();
+    if (sourceType === 'webcam') {
+      loadCameras();
+    }
     return () => {
       if (wsRef.current) {
         wsRef.current.close();
       }
     };
-  }, []);
+  }, [sourceType]);
 
   const loadCameras = async () => {
     setLoading(true);
     setError(null);
     try {
       const response = await api.listCameras();
-      const availableCameras = response.data.filter(cam => cam.available);
+      const availableCameras = response.data; // Backend returns list of CameraInfo
       setCameras(availableCameras);
       if (availableCameras.length > 0) {
-        setSelectedCamera(availableCameras[0].camera_id);
+        setSelectedCamera(availableCameras[0].camera_id.toString());
       }
     } catch (err) {
       setError(err.response?.data?.detail || 'Failed to load cameras');
@@ -42,10 +46,24 @@ export const CameraDetection = () => {
   };
 
   const startStreaming = () => {
-    if (selectedCamera === null) return;
+    let source = '';
+
+    if (sourceType === 'webcam') {
+      if (!selectedCamera) {
+        setError('Please select a camera');
+        return;
+      }
+      source = selectedCamera;
+    } else {
+      if (!urlInput) {
+        setError('Please enter a video URL');
+        return;
+      }
+      source = urlInput;
+    }
 
     try {
-      const wsUrl = api.getWebSocketUrl(selectedCamera, confidence);
+      const wsUrl = api.getWebSocketUrl(source, confidence);
       const ws = new WebSocket(wsUrl);
 
       ws.onopen = () => {
@@ -55,10 +73,15 @@ export const CameraDetection = () => {
 
       ws.onmessage = (event) => {
         const data = JSON.parse(event.data);
-        
+
         if (data.error) {
           setError(data.error);
           stopStreaming();
+          return;
+        }
+
+        if (data.status === 'downloading') {
+          // Optional: Show downloading status
           return;
         }
 
@@ -105,31 +128,69 @@ export const CameraDetection = () => {
           Camera Detection
         </h2>
 
-        {/* Camera selector */}
+        {/* Source Type Toggle */}
+        <div className="flex gap-4 mb-4 border-b border-gray-700 pb-4">
+          <button
+            onClick={() => { setSourceType('webcam'); stopStreaming(); }}
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg transition-colors ${sourceType === 'webcam'
+                ? 'bg-blue-600 text-white'
+                : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+              }`}
+          >
+            <Video className="w-4 h-4" />
+            Webcam
+          </button>
+          <button
+            onClick={() => { setSourceType('url'); stopStreaming(); }}
+            className={`flex items-center gap-2 px-4 py-2 rounded-lg transition-colors ${sourceType === 'url'
+                ? 'bg-blue-600 text-white'
+                : 'bg-gray-700 text-gray-300 hover:bg-gray-600'
+              }`}
+          >
+            <Globe className="w-4 h-4" />
+            IP/URL Camera
+          </button>
+        </div>
+
+        {/* Input Controls */}
         <div className="space-y-4">
-          <div className="flex gap-2">
-            <select
-              value={selectedCamera ?? ''}
-              onChange={(e) => setSelectedCamera(parseInt(e.target.value))}
-              className="input flex-1"
-              disabled={streaming}
-            >
-              <option value="" disabled>Select a camera</option>
-              {cameras.map((cam) => (
-                <option key={cam.camera_id} value={cam.camera_id}>
-                  {cam.name} ({cam.width}x{cam.height})
-                </option>
-              ))}
-            </select>
-            <button
-              onClick={loadCameras}
-              disabled={loading || streaming}
-              className="btn-secondary"
-              title="Refresh cameras"
-            >
-              <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
-            </button>
-          </div>
+          {sourceType === 'webcam' ? (
+            <div className="flex gap-2">
+              <select
+                value={selectedCamera}
+                onChange={(e) => setSelectedCamera(e.target.value)}
+                className="input flex-1"
+                disabled={streaming}
+              >
+                {cameras.length === 0 && <option value="" disabled>No cameras found</option>}
+                {cameras.map((cam) => (
+                  <option key={cam.camera_id} value={cam.camera_id}>
+                    {cam.name} ({cam.width}x{cam.height})
+                  </option>
+                ))}
+              </select>
+              <button
+                onClick={loadCameras}
+                disabled={loading || streaming}
+                className="btn-secondary"
+                title="Refresh cameras"
+              >
+                <RefreshCw className={`w-5 h-5 ${loading ? 'animate-spin' : ''}`} />
+              </button>
+            </div>
+          ) : (
+            <div>
+              <input
+                type="text"
+                value={urlInput}
+                onChange={(e) => setUrlInput(e.target.value)}
+                placeholder="Enter Video URL, RTSP Stream, or YouTube Link"
+                className="input w-full"
+                disabled={streaming}
+              />
+              <p className="text-xs text-gray-400 mt-1">Example: rtsp://user:pass@192.168.1.10:554/stream or https://youtu.be/...</p>
+            </div>
+          )}
 
           <div>
             <label className="block text-sm font-medium mb-2">
@@ -151,7 +212,7 @@ export const CameraDetection = () => {
             {!streaming ? (
               <button
                 onClick={startStreaming}
-                disabled={selectedCamera === null || loading}
+                disabled={(sourceType === 'webcam' && !selectedCamera) || (sourceType === 'url' && !urlInput) || loading}
                 className="btn-primary flex-1 flex items-center justify-center"
               >
                 <Play className="w-4 h-4 mr-2" />
@@ -174,7 +235,7 @@ export const CameraDetection = () => {
       {error && <ErrorMessage message={error} />}
 
       {/* Loading */}
-      {loading && <LoadingSpinner message="Loading cameras..." />}
+      {loading && sourceType === 'webcam' && <LoadingSpinner message="Scanning for cameras..." />}
 
       {/* Camera Stream */}
       {streaming && (
@@ -187,7 +248,7 @@ export const CameraDetection = () => {
           )}
 
           <div className="mb-4">
-            <div className="bg-black rounded-lg overflow-hidden aspect-video">
+            <div className="bg-black rounded-lg overflow-hidden aspect-video relative">
               <img
                 ref={imgRef}
                 alt="Camera feed"
